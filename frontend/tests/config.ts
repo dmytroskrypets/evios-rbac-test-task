@@ -17,3 +17,7 @@ function getEnvVar(name: string): string {
 
 export const firstSuperuser = getEnvVar("FIRST_SUPERUSER")
 export const firstSuperuserPassword = getEnvVar("FIRST_SUPERUSER_PASSWORD")
+
+// Demo manager seeded by the backend when FASTAPI_ENV=development.
+export const demoManager = "manager@example.com"
+export const demoUsersPassword = process.env.DEMO_USERS_PASSWORD ?? "changethis"

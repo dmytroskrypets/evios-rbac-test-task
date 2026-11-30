@@ -18,9 +18,10 @@ interface UserActionsMenuProps {
 
 export const UserActionsMenu = ({ user }: UserActionsMenuProps) => {
   const [open, setOpen] = useState(false)
-  const { user: currentUser } = useAuth()
+  const { user: currentUser, can } = useAuth()
 
-  if (user.id === currentUser?.id) {
+  // Read-only for users without users:write (e.g. managers).
+  if (!can("users:write") || user.id === currentUser?.id) {
     return null
   }
 

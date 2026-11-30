@@ -8,6 +8,7 @@ import { createRouter, RouterProvider } from "@tanstack/react-router"
 import { AxiosError } from "axios"
 import { StrictMode } from "react"
 import ReactDOM from "react-dom/client"
+import { toast } from "sonner"
 import { client } from "./client/client.gen"
 import { ThemeProvider } from "./components/theme-provider"
 import { Toaster } from "./components/ui/sonner"
@@ -19,25 +20,38 @@ client.setConfig({
   auth: () => localStorage.getItem("access_token") || "",
 })
 
-const handleApiError = (error: Error) => {
-  if (
-    error instanceof AxiosError &&
-    [401, 403].includes(error.response?.status ?? 0)
-  ) {
+// 401 = not authenticated (bad/expired token, deleted or deactivated user):
+// drop the token and go to the login page.
+// 403 = authenticated but not allowed: keep the session, tell the user and
+// refetch /users/me in case their role changed.
+const handleApiError = (error: Error, showForbiddenToast = true) => {
+  if (!(error instanceof AxiosError)) return
+  const status = error.response?.status
+  if (status === 401) {
     localStorage.removeItem("access_token")
     window.location.href = "/login"
+  } else if (status === 403) {
+    if (showForbiddenToast) {
+      toast.error("Access denied", {
+        id: "forbidden",
+        description: "You don't have permission to do that.",
+      })
+    }
+    queryClient.invalidateQueries({ queryKey: ["currentUser"] })
   }
 }
-const queryClient = new QueryClient({
+const queryClient: QueryClient = new QueryClient({
   queryCache: new QueryCache({
-    onError: handleApiError,
+    onError: (error) => handleApiError(error),
   }),
   mutationCache: new MutationCache({
-    onError: handleApiError,
+    // Mutations with their own onError already show the error message.
+    onError: (error, _variables, _context, mutation) =>
+      handleApiError(error, !mutation.options.onError),
   }),
 })
 
-const router = createRouter({ routeTree })
+const router = createRouter({ routeTree, context: { queryClient } })
 declare module "@tanstack/react-router" {
   interface Register {
     router: typeof router

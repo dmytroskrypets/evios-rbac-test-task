@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test"
-import { firstSuperuser, firstSuperuserPassword } from "./config.ts"
+import {
+  demoManager,
+  demoUsersPassword,
+  firstSuperuser,
+  firstSuperuserPassword,
+} from "./config.ts"
 import { createUser } from "./utils/privateApi"
 import { randomEmail, randomPassword } from "./utils/random"
 import { logInUser } from "./utils/user"
@@ -42,7 +47,7 @@ test.describe("Admin user management", () => {
     await expect(userRow).toBeVisible()
   })
 
-  test("Create a superuser", async ({ page }) => {
+  test("Create an admin", async ({ page }) => {
     await page.goto("/admin")
 
     const email = randomEmail()
@@ -53,7 +58,8 @@ test.describe("Admin user management", () => {
     await page.getByPlaceholder("Email").fill(email)
     await page.getByPlaceholder("Password").first().fill(password)
     await page.getByPlaceholder("Password").last().fill(password)
-    await page.getByLabel("Is superuser?").check()
+    await page.getByLabel("Role").click()
+    await page.getByRole("option", { name: "admin" }).click()
     await page.getByLabel("Is active?").check()
 
     await page.getByRole("button", { name: "Save" }).click()
@@ -63,7 +69,7 @@ test.describe("Admin user management", () => {
     await expect(page.getByRole("dialog")).not.toBeVisible()
 
     const userRow = page.getByRole("row").filter({ hasText: email })
-    await expect(userRow.getByText("Superuser")).toBeVisible()
+    await expect(userRow.getByText("admin", { exact: true })).toBeVisible()
   })
 
   test("Edit a user successfully", async ({ page }) => {
@@ -182,20 +188,37 @@ test.describe("Admin user management", () => {
 test.describe("Admin page access control", () => {
   test.use({ storageState: { cookies: [], origins: [] } })
 
-  test("Non-superuser cannot access admin page", async ({ page }) => {
-    const email = randomEmail()
-    const password = randomPassword()
+  for (const path of ["/admin", "/metrics"]) {
+    test(`Member opening ${path} directly is redirected`, async ({ page }) => {
+      const email = randomEmail()
+      const password = randomPassword()
 
-    await createUser({ email, password })
-    await logInUser(page, email, password)
+      await createUser({ email, password })
+      await logInUser(page, email, password)
+
+      await page.goto(path)
+
+      await expect(page).toHaveURL("/")
+      await expect(page.getByRole("link", { name: "Admin" })).not.toBeVisible()
+      await expect(
+        page.getByRole("link", { name: "Metrics" }),
+      ).not.toBeVisible()
+    })
+  }
+
+  test("Manager sees a read-only admin page", async ({ page }) => {
+    await logInUser(page, demoManager, demoUsersPassword)
 
     await page.goto("/admin")
 
-    await expect(page.getByRole("heading", { name: "Users" })).not.toBeVisible()
-    await expect(page).not.toHaveURL(/\/admin/)
+    await expect(page.getByRole("heading", { name: "Users" })).toBeVisible()
+    await expect(page.getByRole("link", { name: "Metrics" })).toBeVisible()
+    await expect(page.locator("tbody tr").first()).toBeVisible()
+    await expect(page.getByRole("button", { name: "Add User" })).toHaveCount(0)
+    await expect(page.locator("tbody button")).toHaveCount(0)
   })
 
-  test("Superuser can access admin page", async ({ page }) => {
+  test("Admin can access admin page", async ({ page }) => {
     await logInUser(page, firstSuperuser, firstSuperuserPassword)
 
     await page.goto("/admin")
