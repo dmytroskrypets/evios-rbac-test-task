@@ -1,8 +1,11 @@
+import pytest
 from fastapi.encoders import jsonable_encoder
 from pwdlib.hashers.bcrypt import BcryptHasher
-from sqlmodel import Session
+from sqlmodel import Session, col, delete, select
 
 from app import crud
+from app.core.config import settings
+from app.core.db import DEMO_USERS, init_db
 from app.core.permissions import Role
 from app.core.security import verify_password
 from app.models import User, UserCreate, UserUpdate
@@ -129,3 +132,21 @@ def test_authenticate_user_with_bcrypt_upgrades_to_argon2(db: Session) -> None:
     assert verified
     # Should not need another update since it's already argon2
     assert updated_hash is None
+
+
+def test_demo_users_only_seeded_in_development(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    emails = [email for email, _ in DEMO_USERS]
+    db.exec(delete(User).where(col(User.email).in_(emails)))
+    db.commit()
+
+    monkeypatch.setattr(settings, "FASTAPI_ENV", None)
+    init_db(db)
+    assert not db.exec(select(User).where(col(User.email).in_(emails))).all()
+
+    monkeypatch.setattr(settings, "FASTAPI_ENV", "development")
+    init_db(db)
+    for email, role in DEMO_USERS:
+        user = crud.get_user_by_email(session=db, email=email)
+        assert user and user.role == role and user.is_active

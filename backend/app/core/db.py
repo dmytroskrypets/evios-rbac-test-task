@@ -7,6 +7,11 @@ from app.models import User, UserCreate
 
 engine = create_engine(str(settings.DATABASE_URL), pool_pre_ping=True)
 
+DEMO_USERS = [
+    ("manager@example.com", Role.MANAGER),
+    ("member@example.com", Role.MEMBER),
+]
+
 
 # make sure all SQLModel models are imported (app.models) before initializing DB
 # otherwise, SQLModel might fail to initialize relationships properly
@@ -32,3 +37,18 @@ def init_db(session: Session) -> None:
             role=Role.ADMIN,
         )
         user = crud.create_user(session=session, user_create=user_in)
+
+    # Local demo accounts for trying the roles; same switch as the private
+    # routes, so never in production. Existing accounts are left untouched.
+    if settings.FASTAPI_ENV == "development":
+        for email, role in DEMO_USERS:
+            if not crud.get_user_by_email(session=session, email=email):
+                crud.create_user(
+                    session=session,
+                    user_create=UserCreate(
+                        email=email,
+                        password=settings.DEMO_USERS_PASSWORD,
+                        role=role,
+                        full_name=f"Demo {role.value.capitalize()}",
+                    ),
+                )

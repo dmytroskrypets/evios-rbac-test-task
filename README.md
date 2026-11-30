@@ -3,6 +3,20 @@
 [![Test Docker Compose](../../actions/workflows/test-docker-compose.yml/badge.svg)](../../actions/workflows/test-docker-compose.yml)
 [![Test Backend](../../actions/workflows/test-backend.yml/badge.svg)](../../actions/workflows/test-backend.yml)
 
+## Trying the roles
+
+Start the stack as usual (`docker compose watch`). With `FASTAPI_ENV=development` (the default `.env`) these logins exist, password `changethis`:
+- `admin@example.com`: everything, including Admin (add / edit / delete users, change roles and active status) and Metrics.
+- `manager@example.com`: Admin page read-only (no add / edit / delete) and Metrics; only their own items.
+- `member@example.com`: own profile, password, items and account deletion; opening `/admin` or `/metrics` redirects to `/`.
+
+## Notes
+
+- Migration `2b7e4c1d9a3f` replaces `is_superuser` with `role` and drops the old column in the same release, so stop old backend instances before running it. A real rolling deploy would split it: add `role` now, drop `is_superuser` in a later release.
+- To re-check the migration against a populated database: `cd backend && uv run python scripts/check_role_migration.py` (needs the `db` container).
+- Pre-existing template bug, not fixed here: `POST /api/v1/password-recovery-html-content/{email}` sends an invalid `subject:` response header, which strict HTTP clients (e.g. httpx) reject.
+- The last-active-admin guard locks the admin rows (`SELECT ... FOR UPDATE`), but it isn't tested under real concurrency.
+
 ## Technology Stack and Features
 
 - ⚡ [**FastAPI**](https://fastapi.tiangolo.com) for the Python backend API.
