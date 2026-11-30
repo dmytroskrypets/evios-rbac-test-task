@@ -1,8 +1,9 @@
 import uuid
 from typing import Any
 
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
+from app.core.permissions import Role
 from app.core.security import get_password_hash, verify_password
 from app.models import Item, ItemCreate, User, UserCreate, UserUpdate
 
@@ -66,3 +67,18 @@ def create_item(*, session: Session, item_in: ItemCreate, owner_id: uuid.UUID) -
     session.commit()
     session.refresh(db_item)
     return db_item
+
+
+def lock_active_admin_ids(*, session: Session) -> list[uuid.UUID]:
+    """Return active admin ids, row-locked (FOR UPDATE) until commit.
+
+    Postgres doesn't allow FOR UPDATE with count(*), so lock rows and count in
+    Python. ORDER BY id keeps lock order stable to avoid deadlocks.
+    """
+    statement = (
+        select(User.id)
+        .where(User.role == Role.ADMIN, col(User.is_active).is_(True))
+        .order_by(col(User.id))
+        .with_for_update()
+    )
+    return list(session.exec(statement).all())

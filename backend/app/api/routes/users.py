@@ -1,16 +1,13 @@
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import col, delete, func, select
 
 from app import crud
-from app.api.deps import (
-    CurrentUser,
-    SessionDep,
-    get_current_active_superuser,
-)
+from app.api.deps import SessionDep, require_permission
 from app.core.config import settings
+from app.core.permissions import Permission, Role, has_permission, permissions_for
 from app.core.security import get_password_hash, verify_password
 from app.models import (
     Item,
@@ -18,6 +15,7 @@ from app.models import (
     UpdatePassword,
     User,
     UserCreate,
+    UserMe,
     UserPublic,
     UserRegister,
     UsersPublic,
@@ -28,10 +26,28 @@ from app.utils import generate_new_account_email, send_email
 
 router = APIRouter(prefix="/users", tags=["users"])
 
+ProfileUser = Annotated[User, Depends(require_permission(Permission.PROFILE_MANAGE))]
+SelfDeletingUser = Annotated[
+    User, Depends(require_permission(Permission.ACCOUNT_DELETE_OWN))
+]
+
+
+def _ensure_not_last_active_admin(session: SessionDep, user: User) -> None:
+    """Refuse to demote, deactivate or delete the last active admin.
+
+    Locks the active admin rows (stable order, so concurrent requests can't
+    deadlock) until the caller commits; a concurrent demotion waits and then
+    sees the updated rows.
+    """
+    if crud.lock_active_admin_ids(session=session) == [user.id]:
+        raise HTTPException(
+            status_code=409, detail="Cannot remove the last active admin"
+        )
+
 
 @router.get(
     "/",
-    dependencies=[Depends(get_current_active_superuser)],
+    dependencies=[Depends(require_permission(Permission.USERS_READ))],
     response_model=UsersPublic,
 )
 def read_users(session: SessionDep, skip: int = 0, limit: int = 100) -> Any:
@@ -52,7 +68,9 @@ def read_users(session: SessionDep, skip: int = 0, limit: int = 100) -> Any:
 
 
 @router.post(
-    "/", dependencies=[Depends(get_current_active_superuser)], response_model=UserPublic
+    "/",
+    dependencies=[Depends(require_permission(Permission.USERS_WRITE))],
+    response_model=UserPublic,
 )
 def create_user(*, session: SessionDep, user_in: UserCreate) -> Any:
     """
@@ -80,7 +98,7 @@ def create_user(*, session: SessionDep, user_in: UserCreate) -> Any:
 
 @router.patch("/me", response_model=UserPublic)
 def update_user_me(
-    *, session: SessionDep, user_in: UserUpdateMe, current_user: CurrentUser
+    *, session: SessionDep, user_in: UserUpdateMe, current_user: ProfileUser
 ) -> Any:
     """
     Update own user.
@@ -102,7 +120,7 @@ def update_user_me(
 
 @router.patch("/me/password", response_model=Message)
 def update_password_me(
-    *, session: SessionDep, body: UpdatePassword, current_user: CurrentUser
+    *, session: SessionDep, body: UpdatePassword, current_user: ProfileUser
 ) -> Any:
     """
     Update own password.
@@ -121,23 +139,22 @@ def update_password_me(
     return Message(message="Password updated successfully")
 
 
-@router.get("/me", response_model=UserPublic)
-def read_user_me(current_user: CurrentUser) -> Any:
+@router.get("/me", response_model=UserMe)
+def read_user_me(current_user: ProfileUser) -> Any:
     """
-    Get current user.
+    Get current user, with the permissions granted by their role.
     """
-    return current_user
+    return UserMe.model_validate(
+        current_user,
+        update={"permissions": sorted(permissions_for(current_user.role))},
+    )
 
 
 @router.delete("/me", response_model=Message)
-def delete_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
+def delete_user_me(session: SessionDep, current_user: SelfDeletingUser) -> Any:
     """
-    Delete own user.
+    Delete own user. Admins lack account:delete_own and get 403.
     """
-    if current_user.is_superuser:
-        raise HTTPException(
-            status_code=403, detail="Super users are not allowed to delete themselves"
-        )
     session.delete(current_user)
     session.commit()
     return Message(message="User deleted successfully")
@@ -161,19 +178,21 @@ def register_user(session: SessionDep, user_in: UserRegister) -> Any:
 
 @router.get("/{user_id}", response_model=UserPublic)
 def read_user_by_id(
-    user_id: uuid.UUID, session: SessionDep, current_user: CurrentUser
+    user_id: uuid.UUID, session: SessionDep, current_user: ProfileUser
 ) -> Any:
     """
     Get a specific user by id.
     """
-    user = session.get(User, user_id)
-    if user == current_user:
-        return user
-    if not current_user.is_superuser:
+    if user_id == current_user.id:
+        return current_user
+    # Permission before existence: without users:read every other id is 403,
+    # so members can't probe which ids exist.
+    if not has_permission(current_user.role, Permission.USERS_READ):
         raise HTTPException(
             status_code=403,
             detail="The user doesn't have enough privileges",
         )
+    user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
     return user
@@ -181,7 +200,7 @@ def read_user_by_id(
 
 @router.patch(
     "/{user_id}",
-    dependencies=[Depends(get_current_active_superuser)],
+    dependencies=[Depends(require_permission(Permission.USERS_WRITE))],
     response_model=UserPublic,
 )
 def update_user(
@@ -206,14 +225,21 @@ def update_user(
             raise HTTPException(
                 status_code=409, detail="User with this email already exists"
             )
+    removes_admin = (user_in.role is not None and user_in.role != Role.ADMIN) or (
+        user_in.is_active is False
+    )
+    if removes_admin:
+        _ensure_not_last_active_admin(session, db_user)
 
     db_user = crud.update_user(session=session, db_user=db_user, user_in=user_in)
     return db_user
 
 
-@router.delete("/{user_id}", dependencies=[Depends(get_current_active_superuser)])
+@router.delete("/{user_id}")
 def delete_user(
-    session: SessionDep, current_user: CurrentUser, user_id: uuid.UUID
+    session: SessionDep,
+    current_user: Annotated[User, Depends(require_permission(Permission.USERS_WRITE))],
+    user_id: uuid.UUID,
 ) -> Message:
     """
     Delete a user.
@@ -223,8 +249,9 @@ def delete_user(
         raise HTTPException(status_code=404, detail="User not found")
     if user == current_user:
         raise HTTPException(
-            status_code=403, detail="Super users are not allowed to delete themselves"
+            status_code=403, detail="Admins are not allowed to delete themselves"
         )
+    _ensure_not_last_active_admin(session, user)
     statement = delete(Item).where(col(Item.owner_id) == user_id)
     session.exec(statement)
     session.delete(user)
