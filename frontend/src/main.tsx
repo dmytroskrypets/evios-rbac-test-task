@@ -22,8 +22,13 @@ client.setConfig({
 
 // 401 = not authenticated (bad/expired token, deleted or deactivated user):
 // drop the token and go to the login page.
-// 403 = authenticated but not allowed: keep the session, tell the user and
-// refetch /users/me in case their role changed.
+// 403 = authenticated but not allowed: keep the session, tell the user,
+// refetch /users/me in case their role changed, then re-run the current
+// route's guard so a page they lost access to redirects.
+const isAuthError = (error: Error) =>
+  error instanceof AxiosError &&
+  [401, 403].includes(error.response?.status ?? 0)
+
 const handleApiError = (error: Error, showForbiddenToast = true) => {
   if (!(error instanceof AxiosError)) return
   const status = error.response?.status
@@ -37,10 +42,18 @@ const handleApiError = (error: Error, showForbiddenToast = true) => {
         description: "You don't have permission to do that.",
       })
     }
-    queryClient.invalidateQueries({ queryKey: ["currentUser"] })
+    queryClient
+      .invalidateQueries({ queryKey: ["currentUser"] })
+      .then(() => router.invalidate())
   }
 }
 const queryClient: QueryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      // Auth errors won't fix themselves; fail fast so 401 logs out at once.
+      retry: (failureCount, error) => !isAuthError(error) && failureCount < 3,
+    },
+  },
   queryCache: new QueryCache({
     onError: (error) => handleApiError(error),
   }),
