@@ -16,6 +16,7 @@ Start the stack as usual (`docker compose watch`). With `FASTAPI_ENV=development
 - To re-check the migration against a populated database: `cd backend && uv run python scripts/check_role_migration.py` (needs the `db` container).
 - Pre-existing template bug, not fixed here: `POST /api/v1/password-recovery-html-content/{email}` sends an invalid `subject:` response header, which strict HTTP clients (e.g. httpx) reject.
 - The last-active-admin guard locks the admin rows (`SELECT ... FOR UPDATE`), but it isn't tested under real concurrency.
+- Time spent: about 50 minutes, in one AI-assisted session (2026-11-30, ~15:45–16:35 EET, from file and commit timestamps).
 
 ## Technology Stack and Features
 
